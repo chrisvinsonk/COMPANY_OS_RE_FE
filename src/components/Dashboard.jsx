@@ -1,18 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import {
+  Activity,
   ArrowUpRight,
   Check,
+  CheckCircle2,
   ChevronRight,
+  CircleAlert,
   Crown,
   Landmark,
   LoaderCircle,
   ScrollText,
   Shield,
   Sparkles,
+  Timer,
   UsersRound,
 } from "lucide-react";
-import { createMeeting, getMeetings, recordDecision, runMeeting } from "../api";
+import {
+  createMeeting,
+  getMeetingProgress,
+  getMeetings,
+  recordDecision,
+  runMeeting,
+} from "../api";
 import Sidebar from "./Sidebar";
 import SpotlightCard from "./SpotlightCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -86,6 +96,136 @@ function StatusBadge({ status }) {
   );
 }
 
+function RunProgress({ events, status, error }) {
+  const attempt = events.reduce((latest, event) => Math.max(latest, event.attempt), 0);
+  const currentEvents = events.filter((event) => event.attempt === attempt);
+  const latestPhase = [...currentEvents]
+    .reverse()
+    .find((event) => event.event_type === "phase_started" || event.event_type === "phase_completed");
+  const trackedRoles = [...Object.keys(roles), "BOARD"];
+  const phaseLabels = {
+    assessment: "Assessment",
+    challenge: "Challenge",
+    synthesis: "Synthesis",
+  };
+  const roleStatuses = trackedRoles.map((role) => {
+    const latest = [...currentEvents].reverse().find((event) => event.role === role);
+    if (!latest) return { role, detail: "Waiting", state: "waiting" };
+    if (latest.event_type === "agent_started") {
+      return { role, detail: `Working · ${phaseLabels[latest.phase] || latest.phase}`, state: "working" };
+    }
+    if (latest.event_type === "agent_failed") {
+      return { role, detail: `Failed · ${phaseLabels[latest.phase] || latest.phase}`, state: "failed" };
+    }
+    if (latest.event_type === "agent_completed" && latest.phase === latestPhase?.phase) {
+      return { role, detail: `Complete · ${phaseLabels[latest.phase] || latest.phase}`, state: "completed" };
+    }
+    return {
+      role,
+      detail: latest.event_type === "agent_completed"
+        ? `Queued · ${phaseLabels[latestPhase?.phase] || "next phase"}`
+        : "Waiting",
+      state: "waiting",
+    };
+  });
+
+  if (!events.length && status !== "running") return null;
+
+  return (
+    <Card className="border-primary/20 bg-background/70 shadow-none">
+      <CardHeader className="gap-3 border-b border-border/60 p-4 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {status === "running"
+              ? <Activity className="size-4 animate-pulse text-primary" />
+              : status === "failed"
+                ? <CircleAlert className="size-4 text-destructive" />
+                : <CheckCircle2 className="size-4 text-emerald-400" />}
+            <CardTitle className="font-heading text-base tracking-wide">Live run activity</CardTitle>
+          </div>
+          <div className="flex items-center gap-2">
+            {attempt > 0 && (
+              <Badge variant="outline" className="font-mono text-[9px] tracking-wide">
+                ATTEMPT {attempt}
+              </Badge>
+            )}
+            <StatusBadge status={status} />
+          </div>
+        </div>
+        <CardDescription>
+          {status === "running"
+            ? "The run continues in the background. Updates are saved automatically."
+            : "Run activity is saved with this meeting and remains available when you return."}
+        </CardDescription>
+        {error && <p className="text-xs text-destructive">Progress refresh failed; retrying: {error}</p>}
+      </CardHeader>
+      {currentEvents.length > 0 && (
+        <CardContent className="grid gap-4 p-4 sm:p-5">
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+            {roleStatuses.map(({ role, detail, state }) => (
+              <div key={role} className="flex min-w-0 items-center gap-3 rounded-lg border border-border/70 bg-card/60 p-3">
+                <span className={`grid size-8 shrink-0 place-items-center rounded-md ${
+                  state === "working"
+                    ? "bg-primary/10 text-primary"
+                    : state === "failed"
+                      ? "bg-destructive/10 text-destructive"
+                      : state === "completed"
+                        ? "bg-emerald-500/10 text-emerald-400"
+                        : "bg-muted text-muted-foreground"
+                }`}>
+                  {state === "working"
+                    ? <LoaderCircle className="size-4 animate-spin" />
+                    : state === "failed"
+                      ? <CircleAlert className="size-4" />
+                      : state === "completed"
+                        ? <CheckCircle2 className="size-4" />
+                        : <Timer className="size-4" />}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">{role}</span>
+                  <span className="block truncate text-[10px] text-muted-foreground">{detail}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-mono text-[9px] tracking-[0.16em] text-muted-foreground">PERSISTENT EVENT LOG</p>
+              {latestPhase && (
+                <Badge variant="secondary" className="text-[10px]">
+                  {phaseLabels[latestPhase.phase] || latestPhase.phase}
+                </Badge>
+              )}
+            </div>
+            <ScrollArea className="h-52 rounded-lg border border-border/70 bg-background/70">
+              <ol className="grid gap-0 p-3">
+                {currentEvents.map((event) => (
+                  <li key={event.id} className="flex gap-3 border-b border-border/40 py-2.5 last:border-0">
+                    <span className={`mt-1 size-1.5 shrink-0 rounded-full ${
+                      event.event_type === "agent_failed" || event.event_type === "run_failed"
+                        ? "bg-destructive"
+                        : event.event_type === "agent_completed" || event.event_type === "run_completed"
+                          ? "bg-emerald-400"
+                          : "bg-primary"
+                    }`} />
+                    <span className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
+                      {event.message}
+                    </span>
+                    <time className="shrink-0 pt-0.5 font-mono text-[9px] text-muted-foreground/70">
+                      {new Date(event.created_at).toLocaleTimeString()}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+            </ScrollArea>
+          </div>
+        </CardContent>
+      )}
+    </Card>
+  );
+}
+
 export default function Dashboard({ onExit }) {
   const { getToken } = useAuth();
   const [dashboardView, setDashboardView] = useState("chamber");
@@ -99,6 +239,9 @@ export default function Dashboard({ onExit }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [profile, setProfile] = useState(null);
+  const [runEvents, setRunEvents] = useState([]);
+  const [progressError, setProgressError] = useState("");
+  const progressCursor = useRef(0);
 
   const getAccessToken = async () => {
     const token = await getToken();
@@ -110,7 +253,8 @@ export default function Dashboard({ onExit }) {
     const token = await getAccessToken();
     const items = await getMeetings(token);
     setMeetings(items);
-    if (id) setSelected(items.find((meeting) => meeting.id === id) || null);
+    const targetId = id || items.find((meeting) => meeting.status === "running")?.id;
+    if (targetId) setSelected(items.find((meeting) => meeting.id === targetId) || null);
   };
 
   useEffect(() => {
@@ -118,6 +262,55 @@ export default function Dashboard({ onExit }) {
       .catch((requestError) => setError(requestError.message))
       .finally(() => setLoading(false));
   }, []);
+
+  const selectedId = selected?.id;
+  const selectedStatus = selected?.status;
+
+  useEffect(() => {
+    progressCursor.current = 0;
+    setRunEvents([]);
+    setProgressError("");
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId) return undefined;
+    let cancelled = false;
+    let timeout;
+
+    const pollProgress = async () => {
+      try {
+        const token = await getAccessToken();
+        const progress = await getMeetingProgress(selectedId, progressCursor.current, token);
+        if (cancelled) return;
+
+        if (progress.events.length > 0) {
+          progressCursor.current = Math.max(...progress.events.map((event) => event.id));
+          setRunEvents((current) => [...current, ...progress.events]);
+        }
+        setSelected((current) => current?.id === selectedId ? progress.meeting : current);
+        setMeetings((current) =>
+          current.map((meeting) => meeting.id === selectedId ? progress.meeting : meeting),
+        );
+        setProgressError("");
+
+        if (progress.meeting.status === "running") {
+          timeout = window.setTimeout(pollProgress, 1200);
+        }
+      } catch (requestError) {
+        if (cancelled) return;
+        setProgressError(requestError.message);
+        if (selectedStatus === "running") {
+          timeout = window.setTimeout(pollProgress, 3000);
+        }
+      }
+    };
+
+    pollProgress();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, [selectedId, selectedStatus]);
 
   const create = async (event) => {
     event.preventDefault();
@@ -189,6 +382,7 @@ export default function Dashboard({ onExit }) {
     selected?.resolution?.decision_status || selected?.status || "draft";
   const pageTitle = viewTitles[dashboardView] || viewTitles.chamber;
   const openProfile = (role) => setProfile(roles[role]);
+  const runningMeeting = meetings.find((meeting) => meeting.status === "running");
 
   const meetingRows = meetings.map((meeting) => (
     <button
@@ -230,6 +424,20 @@ export default function Dashboard({ onExit }) {
             <p className="font-mono text-[9px] tracking-[0.2em] text-primary/80">THE PANTHEON</p>
             <h1 className="truncate text-sm font-semibold text-foreground sm:text-base">{pageTitle[0]}</h1>
           </div>
+          {runningMeeting && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelected(runningMeeting);
+                setDashboardView("chamber");
+              }}
+              className="max-w-[45vw] gap-2 border-primary/30 text-primary"
+            >
+              <Activity className="size-3.5 shrink-0 animate-pulse" />
+              <span className="truncate">Run active · {runningMeeting.title}</span>
+            </Button>
+          )}
           <Badge variant="outline" className="hidden gap-2 border-primary/25 font-mono text-[9px] tracking-[0.1em] text-primary sm:flex">
             <span className="size-1.5 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]" />
             FOUNDER AUTHORITY
@@ -429,13 +637,24 @@ export default function Dashboard({ onExit }) {
                           disabled={busy || selected.status === "running"}
                           className="shrink-0 gap-2"
                         >
-                          {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-                          {selected.status === "failed" ? "Retry consecration" : "Convene the Pantheon"}
+                          {busy || selected.status === "running"
+                            ? <LoaderCircle className="size-4 animate-spin" />
+                            : <Sparkles className="size-4" />}
+                          {selected.status === "running"
+                            ? "Running in background"
+                            : selected.status === "failed"
+                              ? "Retry consecration"
+                              : "Convene the Pantheon"}
                         </Button>
                       )}
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-7 p-5 sm:p-6">
+                    <RunProgress
+                      events={runEvents}
+                      status={selected.status}
+                      error={progressError}
+                    />
                     {selected.status === "completed" ? (
                       <>
                         <section className="space-y-3">
@@ -555,12 +774,18 @@ export default function Dashboard({ onExit }) {
                         <LoaderCircle className={`mt-0.5 size-4 shrink-0 text-primary ${selected.status === "running" ? "animate-spin" : ""}`} />
                         <div className="space-y-1">
                           <p className="text-sm font-medium">
-                            {selected.status === "running" ? "The council is deliberating" : "Ready for deliberation"}
+                            {selected.status === "running"
+                              ? "The council is deliberating"
+                              : selected.status === "failed"
+                                ? "The last run did not complete"
+                                : "Ready for deliberation"}
                           </p>
                           <p className="text-sm leading-6 text-muted-foreground">
                             {selected.status === "running"
-                              ? "The executive oracles are working through their assessments and challenge round."
-                              : "Start the session to collect independent assessments and a Pantheon synthesis."}
+                              ? "Agent activity is being recorded below; you can navigate away and return while it runs."
+                              : selected.status === "failed"
+                                ? "Review the run activity above, then retry when the model service is ready."
+                                : "Start the session to collect independent assessments and a Pantheon synthesis."}
                           </p>
                         </div>
                       </div>
