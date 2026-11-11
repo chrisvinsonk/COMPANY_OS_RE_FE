@@ -53,3 +53,17 @@ The dev server proxies `/api` to `VITE_API_BASE_URL`, so the frontend makes rela
 npm run build      # output to dist/
 npm run preview    # serve the production build locally
 ```
+
+### Deploying the frontend to Render
+For a Render Web Service, use:
+
+- Build command: `npm ci && npm run build`
+- Start command: `npm start`
+
+The start command serves the built app on `0.0.0.0` and uses Render's `PORT`.
+Set `VITE_API_BASE_URL` to `https://company-os-py-be.onrender.com` and set
+`VITE_CLERK_PUBLISHABLE_KEY` in the Render service environment before building.
+Vite embeds `VITE_` variables at build time.
+
+After deployment, allow the frontend's exact `https://<frontend-service>.onrender.com`
+origin in the backend's `API_CORS_ORIGINS` and in Clerk's allowed origins.
