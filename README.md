@@ -77,10 +77,15 @@ different one (this is what sent the production sign-in callback to
    **Domains** (production instances) and add the deployed origin, e.g.
    `https://company-os-re-fe.onrender.com`, plus the local origins used in
    development (`http://localhost:5174`, `http://127.0.0.1:5174`).
-2. Set the instance's **Home URL** to the deployed origin.
-3. The app also derives its own post-auth destination from `window.location.origin`
-   (`src/main.jsx` and `src/components/Landing.jsx`), so a deployed build always
-   returns to the host that served it.
+2. The app derives every auth URL from `window.location.origin` (`src/auth.js`),
+   so a deployed build always returns to the host that served it:
+   - `signInUrl` / `signUpUrl` are pinned to this origin, which keeps the OAuth
+     callback here instead of on Clerk's hosted Account Portal.
+   - `/sign-in`, `/sign-up` and `/sso-callback` are rendered by `src/App.jsx`
+     (including the `/sign-in#/sso-callback` form Clerk emits).
+3. Do not rely on the instance **Home URL** for the callback: on a development
+   instance the API accepts `PATCH /v1/instance` with `home_url` but Clerk does
+   not persist it, so it is re-derived from the request origin.
 
 A `pk_test_…` key means the app is using a Clerk *development* instance. For a
 real production deployment, create a production instance and swap in its
