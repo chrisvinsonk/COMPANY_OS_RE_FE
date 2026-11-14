@@ -1,4 +1,5 @@
 import { ArrowRight, Crown, ScrollText, Swords, Target } from "lucide-react";
+import { SignInButton, SignUpButton } from "@clerk/react";
 import Aurora from "./Aurora";
 import BlurText from "./BlurText";
 import SpotlightCard from "./SpotlightCard";
@@ -13,7 +14,7 @@ const features = [
   { icon: ScrollText, label: "Founder-controlled decrees" },
 ];
 
-export default function Landing({ onEnter }) {
+export default function Landing() {
   return (
     <main className="relative isolate flex min-h-svh items-center overflow-hidden bg-background px-6 py-16 sm:px-10">
       <div className="pointer-events-none absolute inset-0 -z-10 opacity-30" aria-hidden="true">
@@ -60,9 +61,18 @@ export default function Landing({ onEnter }) {
             and the Pantheon Chair synthesizes a recommendation. The Founder alone records
             the final decree.
           </p>
-          <Button size="lg" className="h-12 gap-3 px-6 font-semibold" onClick={onEnter}>
-            Enter the Council <ArrowRight className="size-4" />
-          </Button>
+          <div className="flex flex-wrap gap-3">
+            <SignInButton mode="modal">
+              <Button size="lg" className="h-12 gap-3 px-6 font-semibold">
+                Sign in to enter <ArrowRight className="size-4" />
+              </Button>
+            </SignInButton>
+            <SignUpButton mode="modal">
+              <Button size="lg" variant="outline" className="h-12 border-border/80 px-6">
+                Create an account
+              </Button>
+            </SignUpButton>
+          </div>
         </section>
 
         <section aria-label="Council features" className="grid gap-4 sm:grid-cols-2">

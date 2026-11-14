@@ -105,6 +105,114 @@
   }
 }
 
+.markdown-content {
+  overflow-wrap: anywhere;
+}
+
+.markdown-content > :first-child {
+  margin-top: 0;
+}
+
+.markdown-content > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.9em 0 0.4em;
+  color: var(--foreground);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.markdown-content h1,
+.markdown-content h2 {
+  font-family: "Cinzel", serif;
+  letter-spacing: 0.025em;
+}
+
+.markdown-content :is(p, ul, ol, blockquote, pre, table) {
+  margin: 0.55em 0;
+}
+
+.markdown-content :is(ul, ol) {
+  padding-left: 1.5em;
+}
+
+.markdown-content ul {
+  list-style: disc;
+}
+
+.markdown-content ol {
+  list-style: decimal;
+}
+
+.markdown-content li {
+  padding-left: 0.2em;
+}
+
+.markdown-content li + li {
+  margin-top: 0.25em;
+}
+
+.markdown-content blockquote {
+  border-left: 2px solid var(--primary);
+  padding-left: 0.85em;
+  color: var(--muted-foreground);
+}
+
+.markdown-content pre {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: color-mix(in oklab, var(--background) 78%, black);
+  padding: 0.75rem;
+}
+
+.markdown-content pre code {
+  font-family: "DM Mono", monospace;
+  font-size: 0.9em;
+}
+
+.markdown-content :not(pre) > code {
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--muted);
+  padding: 0.08em 0.3em;
+  font-family: "DM Mono", monospace;
+  font-size: 0.9em;
+}
+
+.markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown-content :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 0.4em 0.65em;
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown-content th {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.markdown-content a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.markdown-content hr {
+  margin: 1em 0;
+  border-color: var(--border);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

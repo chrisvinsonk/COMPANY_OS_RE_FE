@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import {
   Activity,
   ArrowUpRight,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronRight,
   CircleAlert,
   Crown,
+  Download,
+  Expand,
   Landmark,
   LoaderCircle,
   ScrollText,
@@ -18,13 +21,25 @@ import {
 } from "lucide-react";
 import {
   createMeeting,
+  getEvidenceRecords,
   getMeetingProgress,
   getMeetings,
+  recallMemory,
   recordDecision,
   runMeeting,
 } from "../api";
 import Sidebar from "./Sidebar";
+import CompanySwitcher from "./CompanySwitcher";
 import SpotlightCard from "./SpotlightCard";
+import CommandCentre from "./CommandCentre";
+import { downloadBoardMeetingReport } from "../lib/board-report-pdf";
+import {
+  formatBoardSynthesis,
+  formatExecutiveAssessment,
+  formatPositionExtraction,
+  formatPositionRevision,
+  formatTargetedCrossExamination,
+} from "../lib/structured-agent-output";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +63,23 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Textarea } from "@/components/ui/textarea";
+
+const MarkdownContent = lazy(() => import("./MarkdownContent"));
+const ModelSources = lazy(() => import("./ModelSources"));
+const EvidenceRegister = lazy(() => import("./EvidenceRegister"));
+const DecisionRegister = lazy(() => import("./DecisionRegister"));
+const KnowledgeVault = lazy(() => import("./KnowledgeVault"));
+const Performance = lazy(() => import("./Performance"));
+const Configuration = lazy(() => import("./Configuration"));
+const Operations = lazy(() => import("./Operations"));
+
+function MarkdownResponse({ children, className = "" }) {
+  return (
+    <Suspense fallback={<div className={`whitespace-pre-wrap break-words ${className}`}>{children}</div>}>
+      <MarkdownContent className={className}>{children}</MarkdownContent>
+    </Suspense>
+  );
+}
 
 const roles = {
   CEO: [
@@ -77,12 +109,20 @@ const viewTitles = {
   chamber: ["Divine Council", "Independent executive oracles. Structured challenge. Founder-controlled decrees."],
   executives: ["Executive Oracles", "Four independent perspectives, aligned to the Pantheon's mission."],
   conclaves: ["Archive of Conclaves", "Recorded council sessions and founder decrees."],
+  models: ["Model Sources", "Connect inference providers and choose a model for each council role."],
+  evidence: ["Evidence Register", "Trace claims to sources, assess limitations, and preserve disagreement."],
+  decisions: ["Decision Register", "Founder decrees, tracked conditions, outcomes and follow-ups."],
+  command_centre: ["Command Centre", "Company status, priorities, decisions and risks"],
+  vault: ["Knowledge Vault", "Research, evidence, documents and the company knowledge the council can rely on."],
+  performance: ["Performance", "Executive quality and decision outcomes across conclaves."],
+  configuration: ["Configuration", "Company context, executive identities, models and governance."],
+  operations: ["Operations", "Approval-gated drafts: plans, models, documents, tasks and reviews."],
 };
 
 const statusClass = (status) => {
   if (["completed", "approved"].includes(status)) return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
   if (["failed", "rejected"].includes(status)) return "border-destructive/40 bg-destructive/10 text-destructive";
-  if (["running", "pending", "revision_requested"].includes(status)) return "border-primary/30 bg-primary/10 text-primary";
+  if (["running", "pending", "revision_requested", "working"].includes(status)) return "border-primary/30 bg-primary/10 text-primary";
   return "border-border bg-muted/50 text-muted-foreground";
 };
 
@@ -96,20 +136,55 @@ function StatusBadge({ status }) {
   );
 }
 
-function RunProgress({ events, status, error }) {
+function formatDuration(seconds) {
+  const totalSeconds = Math.max(0, Math.ceil(seconds || 0));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const remainingSeconds = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}m ${remainingSeconds}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function RunProgress({ events, checkpoints, status, error, progress }) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(progress?.elapsed_seconds || 0);
+  useEffect(() => {
+    setElapsedSeconds(progress?.elapsed_seconds || 0);
+  }, [progress?.elapsed_seconds]);
+  useEffect(() => {
+    if (status !== "running") return undefined;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((elapsed) => elapsed + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
   const attempt = events.reduce((latest, event) => Math.max(latest, event.attempt), 0);
   const currentEvents = events.filter((event) => event.attempt === attempt);
+  const latestFailure = [...currentEvents].reverse().find(
+    (event) => event.event_type === "agent_failed",
+  ) || [...currentEvents].reverse().find((event) => event.event_type === "run_failed");
   const latestPhase = [...currentEvents]
     .reverse()
     .find((event) => event.event_type === "phase_started" || event.event_type === "phase_completed");
   const trackedRoles = [...Object.keys(roles), "BOARD"];
   const phaseLabels = {
     assessment: "Assessment",
+    position_extraction: "Position extraction",
     challenge: "Challenge",
+    revision: "Position revision",
     synthesis: "Synthesis",
   };
+  const phaseOrder = {
+    assessment: 0,
+    position_extraction: 1,
+    challenge: 2,
+    revision: 3,
+    synthesis: 4,
+  };
   const roleStatuses = trackedRoles.map((role) => {
-    const latest = [...currentEvents].reverse().find((event) => event.role === role);
+    const latest = [...currentEvents].reverse().find(
+      (event) => event.role === role && event.event_type !== "agent_output",
+    );
     if (!latest) return { role, detail: "Waiting", state: "waiting" };
     if (latest.event_type === "agent_started") {
       return { role, detail: `Working · ${phaseLabels[latest.phase] || latest.phase}`, state: "working" };
@@ -117,7 +192,21 @@ function RunProgress({ events, status, error }) {
     if (latest.event_type === "agent_failed") {
       return { role, detail: `Failed · ${phaseLabels[latest.phase] || latest.phase}`, state: "failed" };
     }
-    if (latest.event_type === "agent_completed" && latest.phase === latestPhase?.phase) {
+    if (["checkpoint_saved", "checkpoint_reused"].includes(latest.event_type)) {
+      return {
+        role,
+        detail: `${latest.event_type === "checkpoint_reused" ? "Restored" : "Complete"} · ${phaseLabels[latest.phase] || latest.phase}`,
+        state: "completed",
+      };
+    }
+    if (
+      latest.event_type === "agent_completed"
+      && status === "running"
+      && phaseOrder[latestPhase?.phase] > phaseOrder[latest.phase]
+    ) {
+      return { role, detail: `Queued · ${phaseLabels[latestPhase.phase]}`, state: "waiting" };
+    }
+    if (latest.event_type === "agent_completed") {
       return { role, detail: `Complete · ${phaseLabels[latest.phase] || latest.phase}`, state: "completed" };
     }
     return {
@@ -128,6 +217,56 @@ function RunProgress({ events, status, error }) {
       state: "waiting",
     };
   });
+  const checkpointKeys = new Set(
+    checkpoints.map((checkpoint) => `${checkpoint.phase}:${checkpoint.role}`),
+  );
+  const streams = new Map(checkpoints.map((checkpoint) => [
+    `checkpoint:${checkpoint.phase}:${checkpoint.role}`,
+    {
+      phase: checkpoint.phase,
+      role: checkpoint.role,
+      text: checkpoint.content,
+      state: "completed",
+      checkpoint: true,
+      reused: false,
+    },
+  ]));
+  for (const event of events) {
+    if (!["agent_started", "agent_output", "agent_completed", "agent_failed", "checkpoint_reused"].includes(event.event_type)
+      || !event.role) continue;
+    const pair = `${event.phase}:${event.role}`;
+    if (checkpointKeys.has(pair)) {
+      if (event.event_type === "checkpoint_reused") {
+        streams.get(`checkpoint:${pair}`).reused = true;
+      }
+      continue;
+    }
+    const key = `attempt:${event.attempt}:${pair}`;
+    const stream = streams.get(key) || {
+      phase: event.phase,
+      role: event.role,
+      text: "",
+      state: "waiting",
+      error: "",
+      attempt: event.attempt,
+      checkpoint: false,
+      reused: false,
+    };
+    if (event.event_type === "agent_started") stream.state = "working";
+    if (event.event_type === "agent_output") stream.text += event.message;
+    if (event.event_type === "agent_completed") stream.state = "completed";
+    if (event.event_type === "agent_failed") {
+      stream.state = "failed";
+      stream.error = event.message;
+    }
+    if (event.event_type === "checkpoint_reused") {
+      stream.state = "completed";
+      stream.reused = true;
+    }
+    streams.set(key, stream);
+  }
+  const streamPanels = [...streams.values()];
+  const progressPercent = Math.min(100, Math.max(0, progress?.progress_percent || 0));
 
   if (!events.length && status !== "running") return null;
 
@@ -159,8 +298,64 @@ function RunProgress({ events, status, error }) {
         </CardDescription>
         {error && <p className="text-xs text-destructive">Progress refresh failed; retrying: {error}</p>}
       </CardHeader>
+      {latestFailure && (
+        <Alert variant="destructive" className="mx-4 mt-4 sm:mx-5">
+          <CircleAlert className="size-4" />
+          <AlertTitle>
+            {latestFailure.role
+              ? `${latestFailure.role} · ${phaseLabels[latestFailure.phase] || latestFailure.phase} failed`
+              : "Board run failed"}
+          </AlertTitle>
+          <AlertDescription className="break-words whitespace-pre-wrap">
+            {latestFailure.message || "The service did not return an error description."}
+          </AlertDescription>
+        </Alert>
+      )}
       {currentEvents.length > 0 && (
         <CardContent className="grid gap-4 p-4 sm:p-5">
+          <section aria-label="Run progress" className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono text-[9px] tracking-[0.16em] text-muted-foreground">
+                LIVE DELIBERATION PROGRESS
+              </p>
+              <span className="font-mono text-xs tabular-nums text-foreground">
+                {Math.round(progressPercent)}%
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Board deliberation progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(progressPercent)}
+              className="h-2 overflow-hidden rounded-full bg-muted"
+            >
+              <div
+                className="h-full rounded-full bg-primary transition-[width] duration-700 ease-out"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <span>Elapsed {formatDuration(elapsedSeconds)}</span>
+              <span>
+                {status === "running" && progress?.eta_seconds != null
+                  ? `Approx. ${formatDuration(progress.eta_seconds)} remaining`
+                  : status === "completed"
+                    ? `Completed in ${formatDuration(elapsedSeconds)}`
+                    : status === "failed"
+                      ? "Time estimate unavailable after failure"
+                      : "Waiting to start"}
+              </span>
+            </div>
+            {status === "running" && (
+              <p className="text-[11px] leading-5 text-muted-foreground">
+                {progress?.eta_calibrated
+                  ? "Estimate recalibrates from this run's completed agent response times."
+                  : "Initial estimate uses your configured local-inference baseline and will recalibrate as agents finish."}
+              </p>
+            )}
+          </section>
+
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
             {roleStatuses.map(({ role, detail, state }) => (
               <div key={role} className="flex min-w-0 items-center gap-3 rounded-lg border border-border/70 bg-card/60 p-3">
@@ -189,6 +384,79 @@ function RunProgress({ events, status, error }) {
             ))}
           </div>
 
+          {streamPanels.length > 0 && (
+            <section className="space-y-2">
+              <div>
+                <p className="font-mono text-[9px] tracking-[0.16em] text-muted-foreground">
+                  LIVE AGENT RESPONSES
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Streamed generated response text and work status; private reasoning is not exposed.
+                </p>
+              </div>
+              <div className="grid gap-3 lg:grid-cols-2">
+                {streamPanels.map((stream) => (
+                  <Card
+                    key={`${stream.checkpoint ? "checkpoint" : stream.attempt}:${stream.phase}:${stream.role}`}
+                    className="border-border/70 bg-background/60 shadow-none"
+                  >
+                    <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 p-3">
+                      <div className="min-w-0">
+                        <CardTitle className="text-xs font-semibold">{stream.role}</CardTitle>
+                        <CardDescription className="mt-1 text-[10px]">
+                          {phaseLabels[stream.phase] || stream.phase}
+                          {stream.attempt ? ` · Attempt ${stream.attempt}` : ""}
+                        </CardDescription>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className={`shrink-0 text-[9px] capitalize ${statusClass(stream.state)}`}
+                      >
+                        {stream.reused
+                          ? "Checkpoint restored"
+                          : stream.checkpoint
+                            ? "Saved checkpoint"
+                            : stream.state === "working"
+                              ? "Streaming"
+                              : stream.state}
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="px-3 pb-3">
+                      {stream.error && (
+                        <Alert variant="destructive" className="mb-2 px-3 py-2">
+                          <AlertDescription className="break-words whitespace-pre-wrap text-xs">
+                            {stream.error}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+                      <ScrollArea className="h-36 rounded-md border border-border/50 bg-card/60 p-3">
+                        <MarkdownResponse className="text-xs leading-5 text-muted-foreground">
+                          {stream.text
+                            ? stream.phase === "assessment"
+                              ? formatExecutiveAssessment(stream.text)
+                              : stream.phase === "position_extraction"
+                                ? formatPositionExtraction(stream.text)
+                              : stream.phase === "revision"
+                                ? formatPositionRevision(stream.text)
+                                : stream.phase === "challenge"
+                                  ? formatTargetedCrossExamination(stream.text, checkpoints)
+                                : stream.phase === "synthesis"
+                                  ? formatBoardSynthesis(stream.text)
+                                  : stream.text
+                            : stream.state === "working"
+                              ? "Waiting for the model's first response text…"
+                              : stream.state === "failed"
+                                ? "This agent did not complete."
+                                : "No response text was produced."}
+                        </MarkdownResponse>
+                      </ScrollArea>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3">
               <p className="font-mono text-[9px] tracking-[0.16em] text-muted-foreground">PERSISTENT EVENT LOG</p>
@@ -200,7 +468,7 @@ function RunProgress({ events, status, error }) {
             </div>
             <ScrollArea className="h-52 rounded-lg border border-border/70 bg-background/70">
               <ol className="grid gap-0 p-3">
-                {currentEvents.map((event) => (
+                {events.filter((event) => event.event_type !== "agent_output").map((event) => (
                   <li key={event.id} className="flex gap-3 border-b border-border/40 py-2.5 last:border-0">
                     <span className={`mt-1 size-1.5 shrink-0 rounded-full ${
                       event.event_type === "agent_failed" || event.event_type === "run_failed"
@@ -212,36 +480,112 @@ function RunProgress({ events, status, error }) {
                     <span className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
                       {event.message}
                     </span>
-                    <time className="shrink-0 pt-0.5 font-mono text-[9px] text-muted-foreground/70">
-                      {new Date(event.created_at).toLocaleTimeString()}
-                    </time>
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="font-mono text-[8px] text-muted-foreground/70">
+                        A{event.attempt}
+                      </span>
+                      <time className="font-mono text-[9px] text-muted-foreground/70">
+                        {new Date(event.created_at).toLocaleTimeString()}
+                      </time>
+                    </span>
                   </li>
                 ))}
               </ol>
             </ScrollArea>
           </div>
+          {Array.isArray(progress?.evidence_register) && (
+            <section className="space-y-2">
+              <p className="flex items-center gap-2 font-mono text-[9px] tracking-[0.16em] text-muted-foreground">
+                <BookOpen className="size-3.5 text-primary" />
+                EVIDENCE SNAPSHOT USED FOR THIS RUN
+              </p>
+              {progress.evidence_register.length ? (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {progress.evidence_register.map((item) => (
+                    <div key={item.id} className="rounded-lg border border-border/70 bg-background/60 p-3">
+                      <p className="text-xs font-medium leading-5">
+                        <span className="mr-1 font-mono text-primary">EVIDENCE-{item.id}</span>
+                        {item.claim}
+                      </p>
+                      <p className="mt-1 text-[10px] capitalize text-muted-foreground">
+                        {item.category} · {item.classification} · quality {item.evidence_quality}
+                        {item.publication_date ? ` · published ${item.publication_date}` : ""}
+                      </p>
+                      {item.source_url && (
+                        <a href={item.source_url} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-[10px] text-primary hover:underline">
+                          {item.source_reference || item.source_title || item.source_url}
+                          <ArrowUpRight className="size-3 shrink-0" />
+                        </a>
+                      )}
+                      {item.challenged && <p className="mt-1 text-[10px] text-amber-200">Challenged by {(item.challenged_by || []).join(", ") || "the council"}</p>}
+                      {item.disputed && <p className="mt-1 text-[10px] text-destructive">Disputed by {(item.disputed_by || []).join(", ") || "the council"}</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-border/70 p-3 text-xs text-muted-foreground">
+                  No Evidence Register entries were attached when this run started.
+                </p>
+              )}
+            </section>
+          )}
+          {Array.isArray(progress?.institutional_memory) && progress.institutional_memory.length > 0 && (
+            <section className="space-y-2">
+              <p className="flex items-center gap-2 font-mono text-[9px] tracking-[0.16em] text-muted-foreground">
+                <BookOpen className="size-3.5 text-primary" />
+                INSTITUTIONAL MEMORY RECALLED FOR THIS RUN · CONTROLLED RETRIEVAL
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {progress.institutional_memory.map((item) => (
+                  <div key={item.id} className="rounded-lg border border-border/70 bg-background/60 p-3">
+                    <p className="text-xs font-medium leading-5">
+                      <span className="mr-1 font-mono text-primary">DECISION-{item.id}</span>
+                      {item.decision}
+                    </p>
+                    <p className="mt-1 text-[10px] capitalize text-muted-foreground">
+                      Decree {item.founder_decision || "recorded"} · {item.lifecycle}
+                      {item.review_date ? ` · review ${item.review_date}` : ""}
+                    </p>
+                    {item.actual_outcome && (
+                      <p className="mt-1 text-[10px] leading-4 text-muted-foreground">{item.actual_outcome}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </CardContent>
       )}
     </Card>
   );
 }
 
-export default function Dashboard({ onExit }) {
+export default function Dashboard() {
   const { getToken } = useAuth();
   const [dashboardView, setDashboardView] = useState("chamber");
   const [meetings, setMeetings] = useState([]);
+  const [evidenceRecords, setEvidenceRecords] = useState([]);
+  const [selectedEvidenceIds, setSelectedEvidenceIds] = useState([]);
   const [selected, setSelected] = useState(null);
   const [title, setTitle] = useState("");
   const [agenda, setAgenda] = useState("");
   const [context, setContext] = useState("");
   const [decisionComments, setDecisionComments] = useState("");
+  const [includeMemory, setIncludeMemory] = useState(true);
+  const [memoryPreview, setMemoryPreview] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [profile, setProfile] = useState(null);
+  const [meetingDialogOpen, setMeetingDialogOpen] = useState(false);
+  const [responseDialog, setResponseDialog] = useState(null);
   const [runEvents, setRunEvents] = useState([]);
+  const [runCheckpoints, setRunCheckpoints] = useState([]);
   const [progressError, setProgressError] = useState("");
+  const [progressSummary, setProgressSummary] = useState(null);
   const progressCursor = useRef(0);
+  const shouldDrainProgress = useRef(false);
 
   const getAccessToken = async () => {
     const token = await getToken();
@@ -251,9 +595,16 @@ export default function Dashboard({ onExit }) {
 
   const refresh = async (id = selected?.id) => {
     const token = await getAccessToken();
-    const items = await getMeetings(token);
+    const [items, evidence] = await Promise.all([
+      getMeetings(token),
+      getEvidenceRecords(token),
+    ]);
     setMeetings(items);
-    const targetId = id || items.find((meeting) => meeting.status === "running")?.id;
+    setEvidenceRecords(evidence);
+    const targetId =
+      id
+      || items.find((meeting) => meeting.status === "running")?.id
+      || items.find((meeting) => meeting.status === "failed")?.id;
     if (targetId) setSelected(items.find((meeting) => meeting.id === targetId) || null);
   };
 
@@ -265,41 +616,98 @@ export default function Dashboard({ onExit }) {
 
   const selectedId = selected?.id;
   const selectedStatus = selected?.status;
+  const activeRun = selected?.status === "running"
+    ? selected
+    : meetings.find((meeting) => meeting.status === "running");
+  const progressMeetingId = activeRun?.id || selectedId;
+  const progressMeetingStatus = activeRun?.status || selectedStatus;
 
   useEffect(() => {
     progressCursor.current = 0;
+    shouldDrainProgress.current = false;
     setRunEvents([]);
+    setRunCheckpoints([]);
     setProgressError("");
-  }, [selectedId]);
+    setProgressSummary(null);
+  }, [progressMeetingId]);
 
   useEffect(() => {
-    if (!selectedId) return undefined;
+    if (!includeMemory) {
+      setMemoryPreview(null);
+      return undefined;
+    }
+    const query = [title, agenda, context].map((part) => part.trim()).filter(Boolean).join("\n");
+    if (query.replaceAll(/\s/g, "").length < 12) {
+      setMemoryPreview(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const timeout = window.setTimeout(async () => {
+      try {
+        const token = await getAccessToken();
+        if (cancelled) return;
+        const result = await recallMemory(query, { limit: 3 }, token);
+        if (!cancelled) setMemoryPreview(result);
+      } catch {
+        if (!cancelled) setMemoryPreview(null);
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [includeMemory, title, agenda, context]);
+
+  useEffect(() => {
+    if (!progressMeetingId) return undefined;
     let cancelled = false;
     let timeout;
 
     const pollProgress = async () => {
       try {
         const token = await getAccessToken();
-        const progress = await getMeetingProgress(selectedId, progressCursor.current, token);
+        const progress = await getMeetingProgress(progressMeetingId, progressCursor.current, token);
         if (cancelled) return;
 
         if (progress.events.length > 0) {
           progressCursor.current = Math.max(...progress.events.map((event) => event.id));
           setRunEvents((current) => [...current, ...progress.events]);
         }
-        setSelected((current) => current?.id === selectedId ? progress.meeting : current);
+        if (progress.checkpoints?.length) {
+          setRunCheckpoints((current) => {
+            const byCheckpoint = new Map(
+              current.map((checkpoint) => [
+                `${checkpoint.phase}:${checkpoint.role}`,
+                checkpoint,
+              ]),
+            );
+            for (const checkpoint of progress.checkpoints) {
+              byCheckpoint.set(`${checkpoint.phase}:${checkpoint.role}`, checkpoint);
+            }
+            return [...byCheckpoint.values()];
+          });
+        }
+        setProgressSummary(progress);
+        setSelected((current) =>
+          current?.id === progressMeetingId ? progress.meeting : current,
+        );
         setMeetings((current) =>
-          current.map((meeting) => meeting.id === selectedId ? progress.meeting : meeting),
+          current.map((meeting) =>
+            meeting.id === progressMeetingId ? progress.meeting : meeting,
+          ),
         );
         setProgressError("");
 
-        if (progress.meeting.status === "running") {
-          timeout = window.setTimeout(pollProgress, 1200);
+        shouldDrainProgress.current =
+          progress.meeting.status === "running" || progress.has_more;
+        if (shouldDrainProgress.current) {
+          timeout = window.setTimeout(pollProgress, progress.has_more ? 250 : 1200);
         }
       } catch (requestError) {
         if (cancelled) return;
         setProgressError(requestError.message);
-        if (selectedStatus === "running") {
+        if (progressMeetingStatus === "running" || shouldDrainProgress.current) {
           timeout = window.setTimeout(pollProgress, 3000);
         }
       }
@@ -310,25 +718,44 @@ export default function Dashboard({ onExit }) {
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [selectedId, selectedStatus]);
+  }, [progressMeetingId, progressMeetingStatus]);
 
   const create = async (event) => {
     event.preventDefault();
     setBusy(true);
     setError("");
+    let meetingId;
     try {
       const token = await getAccessToken();
       const meeting = await createMeeting(
-        { title, agenda, founder_context: context },
+        {
+          title,
+          agenda,
+          founder_context: context,
+          evidence_ids: selectedEvidenceIds,
+          include_memory: includeMemory,
+        },
         token,
       );
+      meetingId = meeting.id;
       setTitle("");
       setAgenda("");
       setContext("");
-      await refresh(meeting.id);
+      setSelectedEvidenceIds([]);
+      setMemoryPreview(null);
       setDashboardView("chamber");
+      setSelected(meeting);
+      await runMeeting(meeting.id, token);
+      await refresh(meeting.id);
     } catch (requestError) {
       setError(requestError.message);
+      if (meetingId) {
+        try {
+          await refresh(meetingId);
+        } catch (refreshError) {
+          setError(`${requestError.message} Refresh failed: ${refreshError.message}`);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -342,6 +769,9 @@ export default function Dashboard({ onExit }) {
       const token = await getAccessToken();
       const meeting = await runMeeting(selected.id, token);
       setSelected(meeting);
+      setMeetingDialogOpen(false);
+      setResponseDialog(null);
+      setDashboardView("chamber");
       await refresh(meeting.id);
     } catch (requestError) {
       setError(requestError.message);
@@ -376,6 +806,19 @@ export default function Dashboard({ onExit }) {
     }
   };
 
+  const downloadReport = async () => {
+    if (!selected || selected.status !== "completed") return;
+    setPdfBusy(true);
+    setError("");
+    try {
+      await downloadBoardMeetingReport(selected, progressSummary?.evidence_register || []);
+    } catch (downloadError) {
+      setError(`Could not create the meeting report PDF: ${downloadError.message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   const contribution = (role, phase) =>
     selected?.contributions?.find((item) => item.role === role && item.phase === phase);
   const status =
@@ -390,7 +833,8 @@ export default function Dashboard({ onExit }) {
       key={meeting.id}
       onClick={() => {
         setSelected(meeting);
-        setDashboardView("chamber");
+        setDashboardView("conclaves");
+        setMeetingDialogOpen(true);
       }}
       className={`group flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:border-primary/35 hover:bg-accent/40 ${
         selected?.id === meeting.id ? "border-primary/40 bg-primary/5" : "border-transparent"
@@ -413,8 +857,13 @@ export default function Dashboard({ onExit }) {
     <SidebarProvider defaultOpen>
       <Sidebar
         activeView={dashboardView}
-        onNavigate={setDashboardView}
-        onExit={onExit}
+        onNavigate={(view) => {
+          setDashboardView(view);
+          if (view !== "conclaves" && view !== "command_centre") {
+            setMeetingDialogOpen(false);
+            setResponseDialog(null);
+          }
+        }}
       />
       <SidebarInset className="min-w-0 bg-background">
         <header className="sticky top-0 z-10 flex min-h-16 items-center gap-4 border-b border-border/70 bg-background/85 px-4 backdrop-blur-xl sm:px-6">
@@ -424,6 +873,7 @@ export default function Dashboard({ onExit }) {
             <p className="font-mono text-[9px] tracking-[0.2em] text-primary/80">THE PANTHEON</p>
             <h1 className="truncate text-sm font-semibold text-foreground sm:text-base">{pageTitle[0]}</h1>
           </div>
+          <CompanySwitcher onManage={() => setDashboardView("configuration")} />
           {runningMeeting && (
             <Button
               variant="outline"
@@ -431,6 +881,8 @@ export default function Dashboard({ onExit }) {
               onClick={() => {
                 setSelected(runningMeeting);
                 setDashboardView("chamber");
+                setMeetingDialogOpen(false);
+                setResponseDialog(null);
               }}
               className="max-w-[45vw] gap-2 border-primary/30 text-primary"
             >
@@ -452,8 +904,10 @@ export default function Dashboard({ onExit }) {
             </Alert>
           )}
 
-          {dashboardView === "chamber" && (
+          {(dashboardView === "chamber" || dashboardView === "conclaves") && (
             <>
+              {dashboardView === "chamber" && (
+                <>
               <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
                 <div className="space-y-2">
                   <Badge variant="outline" className="border-primary/25 font-mono text-[9px] tracking-[0.16em] text-primary">
@@ -511,8 +965,11 @@ export default function Dashboard({ onExit }) {
                   );
                 })}
               </section>
+                </>
+              )}
 
-              <section className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(320px,0.95fr)]">
+              {dashboardView === "chamber" && (
+                <section className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(320px,0.95fr)]">
                 <Card className="border-border/70 bg-card/85 shadow-lg shadow-black/10">
                   <CardHeader className="gap-3 border-b border-border/60 px-5 pb-5 sm:px-6">
                     <div className="flex items-center justify-between gap-3">
@@ -524,7 +981,7 @@ export default function Dashboard({ onExit }) {
                     <div>
                       <CardTitle className="font-heading text-xl tracking-wide">Convene the Pantheon</CardTitle>
                       <CardDescription className="mt-2">
-                        Define the decision and give each oracle the context it needs.
+                        Set the agenda and context, then start the live council run.
                       </CardDescription>
                     </div>
                   </CardHeader>
@@ -566,9 +1023,99 @@ export default function Dashboard({ onExit }) {
                           placeholder="Constraints, known omens, previous decrees, tribute..."
                         />
                       </div>
+                      <fieldset className="grid gap-2">
+                        <legend className="text-sm font-medium">Evidence for this council</legend>
+                        <p className="text-xs leading-5 text-muted-foreground">
+                          Selected records are frozen into this run’s evidence snapshot. Search excerpts are treated as leads, not proof.
+                        </p>
+                        {evidenceRecords.length ? (
+                          <div className="grid max-h-48 gap-2 overflow-y-auto rounded-lg border border-border/70 bg-background/40 p-3">
+                            {evidenceRecords.map((record) => {
+                              const checked = selectedEvidenceIds.includes(record.id);
+                              return (
+                                <label key={record.id} className="flex items-start gap-2 text-xs">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={!checked && selectedEvidenceIds.length >= 12}
+                                    onChange={() => setSelectedEvidenceIds((current) => (
+                                      checked
+                                        ? current.filter((id) => id !== record.id)
+                                        : [...current, record.id]
+                                    ))}
+                                    className="mt-0.5 accent-primary"
+                                  />
+                                  <span className="min-w-0">
+                                    <span className="mr-1 font-mono text-primary">EVIDENCE-{record.id}</span>
+                                    <span className="font-medium">{record.claim}</span>
+                                    <span className="ml-1 capitalize text-muted-foreground">
+                                      · {record.category} · {record.classification}
+                                    </span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-dashed border-border/70 p-3">
+                            <p className="text-xs text-muted-foreground">No records saved yet.</p>
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto px-0 py-1 text-xs"
+                              onClick={() => setDashboardView("evidence")}
+                            >
+                              Open Evidence Register
+                            </Button>
+                          </div>
+                        )}
+                        <p className="text-[10px] text-muted-foreground">
+                          {selectedEvidenceIds.length}/12 attached · changing the register later does not change this run’s snapshot
+                        </p>
+                      </fieldset>
+                      <fieldset className="grid gap-2">
+                        <legend className="text-sm font-medium">Institutional memory</legend>
+                        <label className="flex items-start gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={includeMemory}
+                            onChange={(event) => setIncludeMemory(event.target.checked)}
+                            className="mt-0.5 accent-primary"
+                          />
+                          <span>
+                            Let this council recall relevant prior decisions, rejected alternatives,
+                            failed assumptions and financial constraints (bounded to 3 records, controlled retrieval).
+                          </span>
+                        </label>
+                        {includeMemory && (
+                          memoryPreview?.records?.length ? (
+                            <div className="grid gap-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                              <p className="font-mono text-[9px] tracking-[0.12em] text-primary">
+                                MEMORY THAT WILL BE INJECTED · {memoryPreview.total_matches} MATCHING RECORD{memoryPreview.total_matches === 1 ? "" : "S"} · BOUNDED TO {memoryPreview.records.length}
+                              </p>
+                              {memoryPreview.records.map((item) => (
+                                <div key={item.id} className="rounded-md border border-border/60 bg-background/70 p-2">
+                                  <p className="text-xs font-medium leading-5">
+                                    <span className="mr-1 font-mono text-primary">DECISION-{item.id}</span>
+                                    {item.decision}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-muted-foreground">
+                                    Decree {item.founder_decision || "recorded"} · {(item.lifecycle || "open").replaceAll("_", " ")}
+                                    {item.actual_outcome ? ` · outcome: ${item.actual_outcome}` : " · not yet reviewed"}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="rounded-lg border border-dashed border-border/70 p-3 text-xs text-muted-foreground">
+                              No relevant prior decisions found for this agenda yet.
+                            </p>
+                          )
+                        )}
+                      </fieldset>
                       <Button type="submit" disabled={busy} className="h-11 gap-2">
                         {busy ? <LoaderCircle className="size-4 animate-spin" /> : <ChevronRight className="size-4" />}
-                        Convene council
+                        Start council run
                       </Button>
                     </form>
                   </CardContent>
@@ -577,47 +1124,121 @@ export default function Dashboard({ onExit }) {
                 <Card className="border-border/70 bg-card/85 shadow-lg shadow-black/10">
                   <CardHeader className="gap-3 border-b border-border/60 px-5 pb-5 sm:px-6">
                     <div className="flex items-center justify-between gap-3">
-                      <Badge variant="outline" className="border-border font-mono text-[9px] tracking-[0.14em] text-muted-foreground">
-                        ARCHIVE OF CONCLAVES
+                      <Badge variant="outline" className="border-primary/25 font-mono text-[9px] tracking-[0.14em] text-primary">
+                        LIVE CHAMBER
                       </Badge>
-                      <span className="font-mono text-[9px] tracking-[0.12em] text-muted-foreground">
-                        {meetings.length} RECORDS
-                      </span>
+                      {runningMeeting && <StatusBadge status={runningMeeting.status} />}
                     </div>
                     <div>
-                      <CardTitle className="font-heading text-xl tracking-wide">Council history</CardTitle>
-                      <CardDescription className="mt-2">Review a session or return to an open decree.</CardDescription>
+                      <CardTitle className="font-heading text-xl tracking-wide">
+                        {runningMeeting ? runningMeeting.title : "No active deliberation"}
+                      </CardTitle>
+                      <CardDescription className="mt-2">
+                        {runningMeeting
+                          ? "Follow the current run here. Past meetings and decisions live in Conclaves."
+                          : "Convene a council to start a live run. History and completed meetings are in Conclaves."}
+                      </CardDescription>
                     </div>
                   </CardHeader>
-                  <CardContent className="p-3 sm:p-4">
-                    {loading ? (
-                      <div className="grid gap-3 p-2" aria-label="Loading council history">
-                        {[0, 1, 2].map((item) => (
-                          <div key={item} className="h-[68px] animate-pulse rounded-lg bg-muted/70" />
-                        ))}
-                      </div>
-                    ) : meetings.length ? (
-                      <ScrollArea className="h-[360px] pr-3">
-                        <div className="grid gap-1">{meetingRows}</div>
-                      </ScrollArea>
+                  <CardContent className="space-y-4 p-4 sm:p-5">
+                    {runningMeeting ? (
+                      selected?.id === runningMeeting.id ? (
+                        <RunProgress
+                          events={runEvents}
+                          checkpoints={runCheckpoints}
+                          status={runningMeeting.status}
+                          error={progressError}
+                          progress={progressSummary}
+                        />
+                      ) : (
+                        <Button
+                          variant="outline"
+                          className="gap-2 border-primary/30 text-primary"
+                          onClick={() => {
+                            setSelected(runningMeeting);
+                            setMeetingDialogOpen(false);
+                            setResponseDialog(null);
+                          }}
+                        >
+                          <Activity className="size-4 animate-pulse" />
+                          Open live progress
+                        </Button>
+                      )
                     ) : (
-                      <div className="grid min-h-48 place-items-center rounded-lg border border-dashed border-border/80 p-6 text-center">
-                        <div className="space-y-3">
-                          <span className="mx-auto grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-                            <ScrollText className="size-4" />
-                          </span>
-                          <p className="text-sm font-medium">No conclaves yet</p>
-                          <p className="text-xs text-muted-foreground">Convene the first council to begin your archive.</p>
-                        </div>
+                      <div className="grid min-h-40 place-items-center rounded-lg border border-dashed border-border/70 p-6 text-center">
+                        <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+                          No council is running right now. Start a new conclave here or review previous runs in the archive.
+                        </p>
                       </div>
                     )}
                   </CardContent>
                 </Card>
-              </section>
+                </section>
+              )}
 
-              {selected && (
+              {dashboardView === "conclaves" && (
+                <section className="space-y-6">
+                  <div className="space-y-2">
+                    <Badge variant="outline" className="border-primary/25 font-mono text-[9px] tracking-[0.16em] text-primary">
+                      SESSION ARCHIVE
+                    </Badge>
+                    <h2 className="font-heading text-2xl tracking-wide sm:text-3xl">{pageTitle[0]}</h2>
+                    <p className="text-sm text-muted-foreground">{pageTitle[1]}</p>
+                  </div>
+                  <Card className="border-border/70 bg-card/80">
+                    <CardHeader className="border-b border-border/60">
+                      <CardTitle className="font-heading text-xl">Recent conclaves</CardTitle>
+                      <CardDescription>
+                        {meetings.length} saved meetings · select one to review its report and decisions
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-3 sm:p-4">
+                      {loading ? (
+                        <div className="grid gap-3 p-2" aria-label="Loading council history">
+                          {[0, 1, 2].map((item) => (
+                            <div key={item} className="h-[68px] animate-pulse rounded-lg bg-muted/70" />
+                          ))}
+                        </div>
+                      ) : meetings.length ? (
+                        <ScrollArea className="max-h-[70vh] pr-3">
+                          <div className="grid gap-1">{meetingRows}</div>
+                        </ScrollArea>
+                      ) : (
+                        <div className="grid min-h-48 place-items-center rounded-lg border border-dashed border-border/80 p-6 text-center">
+                          <div className="space-y-3">
+                            <span className="mx-auto grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
+                              <ScrollText className="size-4" />
+                            </span>
+                            <p className="text-sm font-medium">No conclaves yet</p>
+                            <p className="text-xs text-muted-foreground">
+                              Start a council run in the Chamber to create the first archive record.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </section>
+              )}
+
+              {dashboardView === "conclaves" && selected && (
+                <Dialog
+                  open={meetingDialogOpen}
+                  onOpenChange={(open) => {
+                    setMeetingDialogOpen(open);
+                    if (!open) setResponseDialog(null);
+                  }}
+                >
+                  <DialogContent className="h-[92vh] w-[96vw] max-h-[92vh] max-w-[96vw] overflow-hidden border-border/80 bg-background p-0 sm:max-w-[96vw]">
+                    <DialogHeader className="sr-only">
+                      <DialogTitle>Conclave report: {selected.title}</DialogTitle>
+                      <DialogDescription>
+                        Meeting agenda, board responses, synthesis, and founder decision.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <ScrollArea className="h-[86vh]">
                 <Card className="overflow-hidden border-border/70 bg-card/85">
-                  <CardHeader className="gap-4 border-b border-border/60 bg-muted/10 p-5 sm:p-6">
+                  <CardHeader className="gap-4 border-b border-border/60 bg-muted/10 p-5 pr-12 sm:p-6 sm:pr-12">
                     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                       <div className="min-w-0 space-y-3">
                         <Badge variant="outline" className="max-w-full truncate border-primary/25 font-mono text-[9px] tracking-[0.12em] text-primary">
@@ -631,30 +1252,56 @@ export default function Dashboard({ onExit }) {
                         </div>
                         <StatusBadge status={status} />
                       </div>
-                      {selected.status !== "completed" && (
-                        <Button
-                          onClick={run}
-                          disabled={busy || selected.status === "running"}
-                          className="shrink-0 gap-2"
-                        >
-                          {busy || selected.status === "running"
-                            ? <LoaderCircle className="size-4 animate-spin" />
-                            : <Sparkles className="size-4" />}
-                          {selected.status === "running"
-                            ? "Running in background"
-                            : selected.status === "failed"
-                              ? "Retry consecration"
-                              : "Convene the Pantheon"}
-                        </Button>
-                      )}
+                      <div className="flex shrink-0 flex-wrap gap-2">
+                        {selected.status === "completed" ? (
+                          <Button
+                            variant="outline"
+                            onClick={downloadReport}
+                            disabled={pdfBusy}
+                            className="gap-2"
+                          >
+                            {pdfBusy
+                              ? <LoaderCircle className="size-4 animate-spin" />
+                              : <Download className="size-4" />}
+                            {pdfBusy ? "Preparing PDF" : "Download report PDF"}
+                          </Button>
+                        ) : (
+                          <Button
+                            onClick={run}
+                            disabled={busy || selected.status === "running"}
+                            className="gap-2"
+                          >
+                            {busy || selected.status === "running"
+                              ? <LoaderCircle className="size-4 animate-spin" />
+                              : <Sparkles className="size-4" />}
+                            {selected.status === "running"
+                              ? "Running in background"
+                              : selected.status === "failed"
+                                ? "Retry consecration"
+                                : "Convene the Pantheon"}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-7 p-5 sm:p-6">
-                    <RunProgress
-                      events={runEvents}
-                      status={selected.status}
-                      error={progressError}
-                    />
+                    {(!runningMeeting || selected.id === runningMeeting.id) ? (
+                      <RunProgress
+                        events={runEvents}
+                        checkpoints={runCheckpoints}
+                        status={selected.status}
+                        error={progressError}
+                        progress={progressSummary}
+                      />
+                    ) : (
+                      <Alert>
+                        <Activity className="size-4" />
+                        <AlertTitle>Another conclave is running</AlertTitle>
+                        <AlertDescription>
+                          Its live progress remains available in the Council Chamber.
+                        </AlertDescription>
+                      </Alert>
+                    )}
                     {selected.status === "completed" ? (
                       <>
                         <section className="space-y-3">
@@ -669,17 +1316,32 @@ export default function Dashboard({ onExit }) {
                               const item = contribution(role, "assessment");
                               return (
                                 <Card key={role} className="border-border/70 bg-background/60 shadow-none">
-                                  <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 p-4">
+                                  <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 p-4">
                                     <CardTitle className="font-heading text-base">{role}</CardTitle>
-                                    <span className="max-w-[65%] truncate font-mono text-[9px] text-muted-foreground">
-                                      {item?.model_provider || "—"} / {item?.model_name || "—"}
-                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <span className="max-w-[120px] truncate font-mono text-[9px] text-muted-foreground">
+                                        {item?.model_provider || "—"} / {item?.model_name || "—"}
+                                      </span>
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="gap-1.5 text-primary"
+                                        onClick={() => setResponseDialog({
+                                          title: `${role} assessment`,
+                                          phase: "Independent assessment",
+                                          content: formatExecutiveAssessment(item?.assessment || "No oracle spoke."),
+                                        })}
+                                      >
+                                        <Expand className="size-3.5" />
+                                        Read
+                                      </Button>
+                                    </div>
                                   </CardHeader>
                                   <CardContent className="px-4 pb-4">
                                     <ScrollArea className="max-h-64">
-                                      <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-6 text-muted-foreground">
-                                        {item?.assessment || "No oracle spoke."}
-                                      </pre>
+                                      <MarkdownResponse className="text-sm leading-6 text-muted-foreground">
+                                        {formatExecutiveAssessment(item?.assessment || "No oracle spoke.")}
+                                      </MarkdownResponse>
                                     </ScrollArea>
                                   </CardContent>
                                 </Card>
@@ -696,20 +1358,58 @@ export default function Dashboard({ onExit }) {
                             </h3>
                           </div>
                           <div className="grid gap-3 md:grid-cols-2">
-                            {Object.keys(roles).map((role) => (
+                            {Object.keys(roles).map((role) => {
+                              const item = contribution(role, "challenge");
+                              const challengeAndRevision = [
+                                formatTargetedCrossExamination(
+                                  item?.critique || "No challenge returned.",
+                                  selected?.contributions,
+                                ),
+                                item?.revision
+                                  ? `---\n\n## Position reconsideration\n\n${formatPositionRevision(item.revision)}`
+                                  : "",
+                              ].filter(Boolean).join("\n\n");
+                              return (
                               <Card key={role} className="border-border/70 bg-background/60 shadow-none">
-                                <CardHeader className="p-4">
+                                <CardHeader className="flex-row items-center justify-between gap-3 p-4">
                                   <CardTitle className="font-heading text-base">{role} · Challenge</CardTitle>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="shrink-0 gap-1.5 text-primary"
+                                    onClick={() => setResponseDialog({
+                                      title: `${role} challenge & position revision`,
+                                      phase: "Challenge and reconsideration",
+                                      content: challengeAndRevision,
+                                    })}
+                                  >
+                                    <Expand className="size-3.5" />
+                                    Read
+                                  </Button>
                                 </CardHeader>
                                 <CardContent className="px-4 pb-4">
                                   <ScrollArea className="max-h-64">
-                                    <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-6 text-muted-foreground">
-                                      {contribution(role, "challenge")?.critique || "No challenge returned."}
-                                    </pre>
+                                    <MarkdownResponse className="text-sm leading-6 text-muted-foreground">
+                                    {formatTargetedCrossExamination(
+                                      item?.critique || "No challenge returned.",
+                                      selected?.contributions,
+                                    )}
+                                    </MarkdownResponse>
+                                    {item?.revision && (
+                                      <div className="mt-4 border-t border-border/70 pt-4">
+                                        <p className="mb-2 font-mono text-[9px] tracking-[0.14em] text-primary">
+                                          POSITION RECONSIDERATION
+                                        </p>
+                                        <MarkdownResponse className="text-sm leading-6 text-muted-foreground">
+                                          {formatPositionRevision(item.revision)}
+                                        </MarkdownResponse>
+                                      </div>
+                                    )}
                                   </ScrollArea>
                                 </CardContent>
                               </Card>
-                            ))}
+                              );
+                            })}
                           </div>
                         </section>
 
@@ -722,9 +1422,9 @@ export default function Dashboard({ onExit }) {
                           </div>
                           <Card className="border-primary/20 bg-primary/[0.035] shadow-none">
                             <CardContent className="p-5">
-                              <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-foreground">
+                              <MarkdownResponse className="text-sm leading-7 text-foreground">
                                 {selected.resolution?.recommendation || "No synthesis was returned."}
-                              </pre>
+                              </MarkdownResponse>
                             </CardContent>
                           </Card>
                         </section>
@@ -792,6 +1492,37 @@ export default function Dashboard({ onExit }) {
                     )}
                   </CardContent>
                 </Card>
+                    </ScrollArea>
+                    <Dialog
+                      open={Boolean(responseDialog)}
+                      onOpenChange={(open) => !open && setResponseDialog(null)}
+                    >
+                      {responseDialog && (
+                        <DialogContent className="h-[85vh] w-[92vw] max-h-[85vh] max-w-[92vw] overflow-hidden border-border/80 bg-card sm:max-w-[92vw]">
+                          <DialogHeader className="pr-8">
+                            <Badge
+                              variant="outline"
+                              className="w-fit border-primary/25 font-mono text-[9px] tracking-[0.14em] text-primary"
+                            >
+                              {responseDialog.phase}
+                            </Badge>
+                            <DialogTitle className="font-heading text-xl tracking-wide">
+                              {responseDialog.title}
+                            </DialogTitle>
+                            <DialogDescription>
+                              Full response from the selected council member.
+                            </DialogDescription>
+                          </DialogHeader>
+                          <ScrollArea className="max-h-[calc(85vh-150px)] pr-4">
+                            <MarkdownResponse className="text-sm leading-7 text-foreground">
+                              {responseDialog.content}
+                            </MarkdownResponse>
+                          </ScrollArea>
+                        </DialogContent>
+                      )}
+                    </Dialog>
+                  </DialogContent>
+                </Dialog>
               )}
             </>
           )}
@@ -836,46 +1567,45 @@ export default function Dashboard({ onExit }) {
             </section>
           )}
 
-          {dashboardView === "conclaves" && (
-            <section className="space-y-6">
-              <div className="space-y-2">
-                <Badge variant="outline" className="border-primary/25 font-mono text-[9px] tracking-[0.16em] text-primary">
-                  SESSION ARCHIVE
-                </Badge>
-                <h2 className="font-heading text-2xl tracking-wide sm:text-3xl">{pageTitle[0]}</h2>
-                <p className="text-sm text-muted-foreground">{pageTitle[1]}</p>
-              </div>
-              <Card className="border-border/70 bg-card/80">
-                <CardHeader className="border-b border-border/60">
-                  <CardTitle className="font-heading text-xl">Council history</CardTitle>
-                  <CardDescription>{meetings.length} recorded sessions</CardDescription>
-                </CardHeader>
-                <CardContent className="p-3 sm:p-4">
-                  {loading ? (
-                    <div className="grid gap-3 p-2" aria-label="Loading council history">
-                      {[0, 1, 2].map((item) => (
-                        <div key={item} className="h-[68px] animate-pulse rounded-lg bg-muted/70" />
-                      ))}
-                    </div>
-                  ) : meetings.length ? (
-                    <ScrollArea className="max-h-[65vh] pr-3">
-                      <div className="grid gap-1">{meetingRows}</div>
-                    </ScrollArea>
-                  ) : (
-                    <div className="grid min-h-48 place-items-center rounded-lg border border-dashed border-border/80 p-6 text-center">
-                      <div className="space-y-3">
-                        <span className="mx-auto grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-                          <ScrollText className="size-4" />
-                        </span>
-                        <p className="text-sm font-medium">No conclaves yet</p>
-                        <p className="text-xs text-muted-foreground">Convene a council to create the first archive record.</p>
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </section>
+          {dashboardView === "models" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading model sources…</div>}>
+              <ModelSources />
+            </Suspense>
           )}
+          {dashboardView === "command_centre" && (
+            <CommandCentre onNavigate={setDashboardView} />
+          )}
+          {dashboardView === "vault" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading knowledge vault…</div>}>
+              <KnowledgeVault />
+            </Suspense>
+          )}
+          {dashboardView === "performance" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading performance…</div>}>
+              <Performance />
+            </Suspense>
+          )}
+          {dashboardView === "configuration" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading configuration…</div>}>
+              <Configuration />
+            </Suspense>
+          )}
+          {dashboardView === "operations" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading operations…</div>}>
+              <Operations />
+            </Suspense>
+          )}
+          {dashboardView === "evidence" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading evidence register…</div>}>
+              <EvidenceRegister meetings={meetings} />
+            </Suspense>
+          )}
+          {dashboardView === "decisions" && (
+            <Suspense fallback={<div className="text-sm text-muted-foreground">Loading decision register…</div>}>
+              <DecisionRegister />
+            </Suspense>
+          )}
+
         </main>
       </SidebarInset>
 

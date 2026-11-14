@@ -1,7 +1,14 @@
 import { UserButton } from "@clerk/react";
-import { ArrowLeft, Landmark, ScrollText, UsersRound } from "lucide-react";
+import {
+  Gavel,
+  Landmark,
+  LayoutDashboard,
+  LineChart,
+  Settings2,
+  ShieldCheck,
+  Vault,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar as ShadcnSidebar,
@@ -17,13 +24,47 @@ import {
   SidebarSeparator,
 } from "@/components/ui/sidebar";
 
-export default function Sidebar({ activeView, onNavigate, onExit }) {
-  const links = [
-    { key: "chamber", label: "Council Chamber", icon: Landmark },
-    { key: "executives", label: "Executives", icon: UsersRound },
-    { key: "conclaves", label: "Conclaves", icon: ScrollText },
-  ];
+const workspaceLinks = [
+  { key: "command_centre", label: "Command Centre", icon: LayoutDashboard },
+  { key: "chamber", label: "Council Chamber", icon: Landmark },
+  { key: "vault", label: "Knowledge Vault", icon: Vault },
+  { key: "decisions", label: "Decision Register", icon: Gavel },
+  { key: "performance", label: "Performance", icon: LineChart },
+  { key: "operations", label: "Operations", icon: ShieldCheck },
+];
 
+const systemLinks = [
+  { key: "configuration", label: "Configuration", icon: Settings2 },
+];
+
+function NavGroup({ label, links, activeView, onNavigate }) {
+  return (
+    <SidebarGroup>
+      <SidebarGroupLabel className="font-mono text-[9px] tracking-[0.2em] text-muted-foreground">
+        {label}
+      </SidebarGroupLabel>
+      <SidebarGroupContent>
+        <SidebarMenu>
+          {links.map(({ key, label: itemLabel, icon: Icon }) => (
+            <SidebarMenuItem key={key}>
+              <SidebarMenuButton
+                isActive={activeView === key}
+                tooltip={itemLabel}
+                onClick={() => onNavigate(key)}
+                className="h-10"
+              >
+                <Icon className="size-4" />
+                <span>{itemLabel}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  );
+}
+
+export default function Sidebar({ activeView, onNavigate }) {
   return (
     <ShadcnSidebar collapsible="icon" variant="sidebar">
       <SidebarHeader className="px-3 py-4">
@@ -41,28 +82,8 @@ export default function Sidebar({ activeView, onNavigate, onExit }) {
       </SidebarHeader>
       <SidebarSeparator className="mx-0" />
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel className="font-mono text-[9px] tracking-[0.2em] text-muted-foreground">
-            COUNCIL
-          </SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {links.map(({ key, label, icon: Icon }) => (
-                <SidebarMenuItem key={key}>
-                  <SidebarMenuButton
-                    isActive={activeView === key}
-                    tooltip={label}
-                    onClick={() => onNavigate(key)}
-                    className="h-10"
-                  >
-                    <Icon className="size-4" />
-                    <span>{label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        <NavGroup label="WORKSPACE" links={workspaceLinks} activeView={activeView} onNavigate={onNavigate} />
+        <NavGroup label="SYSTEM" links={systemLinks} activeView={activeView} onNavigate={onNavigate} />
       </SidebarContent>
       <SidebarFooter className="gap-3 p-3">
         <Badge
@@ -79,15 +100,6 @@ export default function Sidebar({ activeView, onNavigate, onExit }) {
             <p className="truncate text-[11px] text-muted-foreground">Profile and sign out</p>
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onExit}
-          className="justify-start gap-2 text-muted-foreground group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
-        >
-          <ArrowLeft className="size-4 shrink-0" />
-          <span className="group-data-[collapsible=icon]:hidden">Return to Portal</span>
-        </Button>
       </SidebarFooter>
     </ShadcnSidebar>
   );
