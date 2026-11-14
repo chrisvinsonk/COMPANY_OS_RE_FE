@@ -15,6 +15,10 @@ const features = [
 ];
 
 export default function Landing() {
+  // Complete OAuth and password flows on the origin that served this page, not
+  // on whatever home URL the Clerk instance happens to be configured with.
+  const homeUrl = `${window.location.origin}/`;
+
   return (
     <main className="relative isolate flex min-h-svh items-center overflow-hidden bg-background px-6 py-16 sm:px-10">
       <div className="pointer-events-none absolute inset-0 -z-10 opacity-30" aria-hidden="true">
@@ -62,12 +66,20 @@ export default function Landing() {
             the final decree.
           </p>
           <div className="flex flex-wrap gap-3">
-            <SignInButton mode="modal">
+            <SignInButton
+              mode="modal"
+              fallbackRedirectUrl={homeUrl}
+              signUpFallbackRedirectUrl={homeUrl}
+            >
               <Button size="lg" className="h-12 gap-3 px-6 font-semibold">
                 Sign in to enter <ArrowRight className="size-4" />
               </Button>
             </SignInButton>
-            <SignUpButton mode="modal">
+            <SignUpButton
+              mode="modal"
+              fallbackRedirectUrl={homeUrl}
+              signInFallbackRedirectUrl={homeUrl}
+            >
               <Button size="lg" variant="outline" className="h-12 border-border/80 px-6">
                 Create an account
               </Button>

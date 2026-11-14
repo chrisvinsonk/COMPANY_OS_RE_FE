@@ -67,3 +67,22 @@ Vite embeds `VITE_` variables at build time.
 
 After deployment, allow the frontend's exact `https://<frontend-service>.onrender.com`
 origin in the backend's `API_CORS_ORIGINS` and in Clerk's allowed origins.
+
+### Clerk redirect configuration
+Clerk must know every origin the app is served from, otherwise it falls back to a
+different one (this is what sent the production sign-in callback to
+`http://localhost:5174`).
+
+1. In the Clerk Dashboard, open **Configure → Paths** (development instances) or
+   **Domains** (production instances) and add the deployed origin, e.g.
+   `https://company-os-re-fe.onrender.com`, plus the local origins used in
+   development (`http://localhost:5174`, `http://127.0.0.1:5174`).
+2. Set the instance's **Home URL** to the deployed origin.
+3. The app also derives its own post-auth destination from `window.location.origin`
+   (`src/main.jsx` and `src/components/Landing.jsx`), so a deployed build always
+   returns to the host that served it.
+
+A `pk_test_…` key means the app is using a Clerk *development* instance. For a
+real production deployment, create a production instance and swap in its
+`pk_live_…` key; development instances are limited to 100 users and use Clerk's
+development OAuth proxy.

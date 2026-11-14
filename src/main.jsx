@@ -7,11 +7,20 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import "./styles.css";
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 
+// Auth must always return to the origin the app is actually served from. Clerk
+// falls back to the instance's configured home URL when no explicit redirect is
+// given, which is how a production build ended up redirecting to localhost:5174.
+// Deriving the URL from window.location keeps dev (5174), Render and any custom
+// domain correct without rebuilding or editing the Clerk dashboard.
+const homeUrl = `${window.location.origin}/`;
+
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ClerkProvider
       publishableKey={publishableKey}
-      afterSignOutUrl="/"
+      afterSignOutUrl={homeUrl}
+      signInFallbackRedirectUrl={homeUrl}
+      signUpFallbackRedirectUrl={homeUrl}
       appearance={{
         theme: shadcn,
         variables: {
