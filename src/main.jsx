@@ -3,6 +3,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { shadcn } from "@clerk/ui/themes";
 import App from "./App";
+import { homeUrl, signInUrl, signUpUrl } from "./auth";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./styles.css";
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
@@ -12,13 +13,14 @@ const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 // given, which is how a production build ended up redirecting to localhost:5174.
 // Deriving the URL from window.location keeps dev (5174), Render and any custom
 // domain correct without rebuilding or editing the Clerk dashboard.
-const homeUrl = `${window.location.origin}/`;
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ClerkProvider
       publishableKey={publishableKey}
       afterSignOutUrl={homeUrl}
+      signInUrl={signInUrl}
+      signUpUrl={signUpUrl}
       signInFallbackRedirectUrl={homeUrl}
       signUpFallbackRedirectUrl={homeUrl}
       appearance={{
